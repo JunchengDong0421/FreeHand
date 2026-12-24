@@ -1306,14 +1306,13 @@ class Anthropic:
 
     @staticmethod
     def cache_points(ends: list[int], messages: list[dict[str, Any]]) -> list[int]:
-        """Messages that get an explicit prompt-cache breakpoint: where each of the last three requests ended.
+        """Messages that get an explicit prompt-cache breakpoint: the current request's last cacheable message plus
+        where the most recent earlier requests ended (within Anthropic's 4-breakpoint limit, top-level included).
 
-        The top-level automatic breakpoint caches every request whole, but a read only finds an entry written at an
-        earlier breakpoint within about 20 blocks. When the transcript is edited near its end (the model swapping images
-        in and out through transcript.json), the last request's entry no longer matches and the edit is usually
-        further back than that, so the whole prefix would be written again at the cache-write price. A breakpoint
-        where each earlier request ended leaves an entry from before the edit. Breakpoints already in the transcript
-        count against the API's limit."""
+        Placing an explicit block-level breakpoint on the current request's tail avoids double-billing when proxies,
+        relays, or trailing non-cacheable mid-conversation system notes prevent top-level automatic caching from
+        caching the current turn's tool results. Keeping earlier request-end breakpoints still protects prefix reuse
+        when the transcript is edited near its end."""
         def cacheable(m: dict[str, Any]) -> bool:
             c = m.get("content")
             if m.get("role") not in ("user", "assistant") or not isinstance(c, list) or not c:
@@ -1324,10 +1323,11 @@ class Anthropic:
         used = sum(1 for m in messages if isinstance(m.get("content"), list)
                    for b in m["content"] if isinstance(b, dict) and "cache_control" in b)
         points: list[int] = []
-        for end in sorted(set(ends), reverse=True):
+        candidates = sorted({len(messages), *ends}, reverse=True) if messages else []
+        for end in candidates:
             if len(points) >= CACHE_BREAKPOINTS - 1 - used:
                 break
-            i = min(end - 1, len(messages) - 2)       # the final message has the automatic breakpoint
+            i = min(end - 1, len(messages) - 1)
             while i >= 0 and not cacheable(messages[i]):
                 i -= 1
             if i >= 0 and i not in points:

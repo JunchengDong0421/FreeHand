@@ -199,12 +199,12 @@ def test_anthropic_transcript_helpers():
     assert p.pair_calls(calls, "none") == 1 and p.pair_calls(calls, "none") == 0
     assert calls[2] == {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash_1", "content": "none",
                                                       "is_error": True}]}
-    # cache breakpoints: where earlier requests ended, never on the last message or a thinking block
+    # cache breakpoints: current request's last cacheable message plus earlier request ends, never a thinking block
     msgs = [{"role": "user", "content": [{"type": "text", "text": "a"}]},
             {"role": "assistant", "content": [thinking("t", "s")]},
             {"role": "user", "content": [{"type": "text", "text": "b"}]},
             {"role": "user", "content": [{"type": "text", "text": "c"}]}]
-    assert providers.Anthropic.cache_points([2, 3, 4], msgs) == [0, 2]
+    assert providers.Anthropic.cache_points([2, 3, 4], msgs) == [0, 2, 3]
 
 
 def strict_pairing(reply):
