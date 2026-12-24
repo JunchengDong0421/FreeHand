@@ -132,7 +132,7 @@ jobs:
             "desktop/dist/Freehand-Setup-${RELEASE_VERSION}.exe.blockmap" \
             "desktop/dist/latest.yml" \
             "desktop/dist/SHA256SUMS-windows.txt" \
-            --prerelease \
+            --latest \
             --target "${GITHUB_SHA}" \
             --title "Freehand ${RELEASE_VERSION} (Windows x64)" \
             --notes "${NOTES}"

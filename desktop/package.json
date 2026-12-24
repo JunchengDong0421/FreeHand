@@ -87,7 +87,7 @@
         "provider": "github",
         "owner": "JunchengDong0421",
         "repo": "FreeHand",
-        "releaseType": "prerelease",
+        "releaseType": "release",
         "channel": "latest"
       }
     ]
