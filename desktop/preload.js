@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
   saveAs: (name) => ipcRenderer.invoke("save-as", String(name)),
   restartService: () => ipcRenderer.invoke("restart-service"),
   checkUpdates: () => ipcRenderer.invoke("check-updates"),
+  appVersion: () => ipcRenderer.invoke("app-version"),
+  onUpdateProgress: (listener) => ipcRenderer.on("update-progress", (_event, info) => listener(info)),
   saveUIState: (changes) => ipcRenderer.invoke("save-ui-state", changes),
   ackUIState: (changes) => ipcRenderer.invoke("ack-ui-state", changes),
   lastFolder: () => ipcRenderer.invoke("last-folder"),

@@ -256,8 +256,13 @@ test("an incomplete feed never silently falls back from Apple Silicon to Intel",
 });
 
 
-test("Windows x64 uses native in-place NSIS updates and falls back to manual download on failure", async () => {
-  const f = fixture({ platform: "win32", arch: "x64" });
+test("Windows x64 uses native in-place NSIS updates, reports download progress, and falls back to manual download", async () => {
+  const progress = [];
+  const f = fixture({ platform: "win32", arch: "x64", onProgress: (info) => progress.push(info) });
+  f.engine.downloadUpdate = async () => {
+    f.calls.push(["download"]);
+    f.engine.emit("download-progress", { percent: 45.5, transferred: 50_000_000, total: 110_000_000, bytesPerSecond: 8_000_000 });
+  };
   f.answers.push(0, 0);
   assert.match((await f.check()).message, /Restarting/);
   assert.equal(f.count("updater"), 1);
@@ -265,6 +270,9 @@ test("Windows x64 uses native in-place NSIS updates and falls back to manual dow
   assert.equal(f.count("/api/shutdown"), 1);
   assert.equal(f.count("quit"), 1);
   assert.equal(f.calls.find(([name]) => name === "feed")[1].url, `${base}/download/v0.2.0/`);
+  assert.ok(progress.some((p) => p.status === "downloading" && p.percent === 0 && p.version === "0.2.0"));
+  assert.ok(progress.some((p) => p.status === "downloading" && p.percent === 45.5 && p.total === 110_000_000));
+  assert.ok(progress.some((p) => p.status === "downloaded" && p.percent === 100));
   assert.equal(installerURL(release(), "win32", "arm64"), null);
 
   const fallback = fixture({ platform: "win32", arch: "x64" });

@@ -191,7 +191,7 @@ function buildMenu() {
     ] },
     { label: "View", submenu: [
       ...[["files", "Files", "Alt+1"], ["git", "Git", "Alt+2"], ["terminal", "Terminal", "Alt+3"],
-        ["tasks", "Inbox", "Alt+4"], ["health", "Service Health", "Alt+5"]].map(([key, label, fallback]) => ({
+        ["tasks", "Inbox", "Alt+4"], ["health", "Local Service", "Alt+5"]].map(([key, label, fallback]) => ({
           label, accelerator: accelerator(key, fallback), click: () => tell("workbench", key),
         })),
       { type: "separator" }, { label: "Toggle Sidebar", accelerator: accelerator("sidebar", "Mod+B"),
@@ -202,7 +202,7 @@ function buildMenu() {
                                { type: "separator" }, { role: "togglefullscreen" }] },
     { role: "windowMenu" },
     { label: "Help", submenu: [
-      { label: "Service Health & Recovery", click: () => tell("workbench", "health") },
+      { label: "About Freehand && Local Service", click: () => tell("workbench", "health") },
       { label: "Check for Updates…", click: async () => {
         const result = await checkUpdates();
         dialog.showMessageBox(win, { type: "info", message: result.message });
@@ -236,7 +236,8 @@ async function smokeFrame(contents) {
 
 function createWindow(url) {
   allowedOrigin = new URL(url).origin;
-  const bounds = readState().bounds || {};
+  const savedState = readState();
+  const bounds = savedState.bounds || {};
   win = new BrowserWindow({
     width: bounds.width || 1280, height: bounds.height || 860, x: bounds.x, y: bounds.y, minWidth: 420,
     // shown once the page has drawn its first frame, never as an empty window first; until then, and while it is
@@ -252,7 +253,11 @@ function createWindow(url) {
     require("./development").install(win.webContents.session,
       path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
   }
-  win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
+  win.on("close", () => {
+    if (!SMOKE && !win.isFullScreen()) {
+      remember({ bounds: win.getNormalBounds(), maximized: win.isMaximized() });
+    }
+  });
   win.on("focus", () => {
     notices.clear();
     unseenTurns = 0;
@@ -308,6 +313,7 @@ function createWindow(url) {
     const reveal = () => {
       if (shown || !win || win.isDestroyed()) return;
       shown = true;
+      if (savedState.maximized) win.maximize();
       win.show();
     };
     win.once("ready-to-show", reveal);
@@ -509,7 +515,18 @@ async function checkUpdates() {
       getUpdater: () => require("electron-updater").autoUpdater,
       showDialog: (options) => dialog.showMessageBox(win, options), openExternal: (url) => shell.openExternal(url),
       callService, prepareInstall: () => prepareMacInstall(require("electron").autoUpdater),
-      recoverService: () => restartService(false), saveDrafts: async () => {
+      recoverService: () => restartService(false),
+      onProgress: (info) => {
+        if (!win || win.isDestroyed()) return;
+        if (info?.status === "downloading") {
+          const pct = Number(info.percent) || 0;
+          win.setProgressBar(info.total > 0 ? Math.max(0.02, Math.min(1, pct / 100)) : 2);
+        } else {
+          win.setProgressBar(-1);
+        }
+        win.webContents.send("update-progress", info);
+      },
+      saveDrafts: async () => {
         if (!win || win.isDestroyed()) throw new Error("No window to save");
         await win.webContents.executeJavaScript("keepDraft(); saveDrafts(); window.freehandStorage?.flush()");
       },
@@ -520,6 +537,10 @@ async function checkUpdates() {
 ipcMain.handle("check-updates", (event) => {
   if (!trusted(event)) throw new Error("Untrusted window");
   return checkUpdates();
+});
+ipcMain.handle("app-version", (event) => {
+  if (!trusted(event)) throw new Error("Untrusted window");
+  return app.getVersion();
 });
 
 ipcMain.handle("set-shortcuts", (event, keys) => {

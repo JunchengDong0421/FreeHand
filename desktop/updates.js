@@ -69,8 +69,8 @@ function prepareMacInstall(nativeUpdater, timeoutMs = 120000) {
 
 function createUpdates({ currentVersion, channel, platform, arch, packageType, macSigned,
   getUpdater, showDialog, openExternal, callService, saveDrafts, prepareInstall, recoverService,
-  releases = publishedReleases }) {
-  let pending = null, ready = null, autoUpdater = null, failed = false, prepared = false;
+  releases = publishedReleases, onProgress = () => {} }) {
+  let pending = null, ready = null, autoUpdater = null, failed = false, prepared = false, activeVersion = "";
 
   function updater() {
     if (!autoUpdater) {
@@ -82,7 +82,17 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
       autoUpdater.channel = "latest";
       // Setting channel enables downgrades in electron-updater, so override it afterwards.
       autoUpdater.allowDowngrade = false;
-      autoUpdater.on("error", () => { failed = true; ready = null; });
+      autoUpdater.on("download-progress", (info) => {
+        onProgress({
+          status: "downloading",
+          version: activeVersion,
+          percent: Number(info?.percent) || 0,
+          transferred: Number(info?.transferred) || 0,
+          total: Number(info?.total) || 0,
+          bytesPerSecond: Number(info?.bytesPerSecond) || 0,
+        });
+      });
+      autoUpdater.on("error", () => { failed = true; ready = null; onProgress({ status: "idle" }); });
     }
     return autoUpdater;
   }
@@ -170,11 +180,15 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
         detail: "Download the update? You will be asked again before restarting to install.",
         buttons: ["Download", "Later"], cancelId: 1 });
       if (answer.response !== 0) return { message: "Update postponed." };
+      activeVersion = version;
+      onProgress({ status: "downloading", version, percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 });
       await engine.downloadUpdate();
       if (failed) throw new Error("Update download failed");
+      onProgress({ status: "downloaded", version, percent: 100, transferred: 0, total: 0, bytesPerSecond: 0 });
       ready = release;
       prepared = false;
     } catch {
+      onProgress({ status: "idle" });
       return manual(release, "Automatic update failed. Check your connection or use the official installer.");
     }
     return install();

@@ -6481,7 +6481,16 @@ async function openSettings(tab = null, adding = null) {
         mark.src = "favicon.svg";
         mark.alt = "";
         const words = el("div");
-        words.append(el("b", "", `Freehand ${data.version}`),
+        const title = el("b", "", formatVersionLabel(data.version, view.desktopVersion));
+        if (desktop?.appVersion && !view.desktopVersion) {
+          desktop.appVersion().then((ver) => {
+            if (ver) {
+              view.desktopVersion = ver;
+              title.textContent = formatVersionLabel(data.version, ver);
+            }
+          }).catch(() => {});
+        }
+        words.append(title,
                      el("span", "", "One loop, one bash tool, and a transcript the model edits itself."));
         hero.append(mark, words);
         pane.append(hero, el("h3", "", "Where things are"));
@@ -7145,6 +7154,62 @@ document.addEventListener("keydown", (event) => {
   }
   else if (key === "g" && !$("findbar").hidden) { event.preventDefault(); stepMatch(event.shiftKey ? -1 : 1); }
 });
+
+function formatVersionLabel(baseVersion, desktopVersion) {
+  const raw = String(desktopVersion || baseVersion || "").trim();
+  const match = raw.match(/^(.+?)-(custom\.[^+\s]+)$/);
+  if (match) return `Freehand ${match[1]}（${match[2]}）`;
+  return `Freehand ${raw || baseVersion || ""}`.trim();
+}
+
+function showUpdateProgress(info) {
+  let box = $("update-progress");
+  if (!info || info.status !== "downloading") {
+    if (box) {
+      try { box.hidePopover?.(); } catch { /* not open */ }
+      box.hidden = true;
+    }
+    return;
+  }
+  if (!box) {
+    box = el("div", "update-progress");
+    box.id = "update-progress";
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+    try { box.popover = "manual"; } catch { /* older engine */ }
+    const track = el("div", "update-progress-track");
+    track.append(el("div", "update-progress-fill"));
+    box.append(el("div", "update-progress-row"), track);
+    document.body.append(box);
+  }
+  const zh = document.documentElement.lang === "zh-CN";
+  const pct = Math.max(0, Math.min(100, Number(info.percent) || 0));
+  const total = Number(info.total) || 0;
+  const done = Number(info.transferred) || 0;
+  const speed = Number(info.bytesPerSecond) || 0;
+  const mb = (n) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  const rate = speed >= 1024 * 1024 ? `${(speed / (1024 * 1024)).toFixed(1)} MB/s`
+    : speed >= 1024 ? `${Math.round(speed / 1024)} KB/s` : "";
+  const ver = info.version ? ` ${info.version}` : "";
+  const title = zh ? `正在下载更新${ver}…` : `Downloading update${ver}…`;
+  const detail = total > 0
+    ? `${Math.round(pct)}% · ${mb(done)} / ${mb(total)}${rate ? ` · ${rate}` : ""}`
+    : (zh ? "正在连接…" : "Connecting…");
+  const row = box.querySelector(".update-progress-row");
+  row.replaceChildren(el("span", "update-progress-title", title), el("span", "update-progress-meta", detail));
+  const fill = box.querySelector(".update-progress-fill");
+  fill.classList.toggle("indeterminate", total <= 0);
+  fill.style.width = total > 0 ? `${pct.toFixed(1)}%` : "35%";
+  box.hidden = false;
+  try { if (!box.matches(":popover-open")) box.showPopover?.(); } catch { /* fallback fixed positioning */ }
+}
+
+if (desktop && desktop.onUpdateProgress) {
+  desktop.onUpdateProgress((info) => showUpdateProgress(info));
+}
+if (desktop && desktop.appVersion) {
+  desktop.appVersion().then((ver) => { if (ver) view.desktopVersion = ver; }).catch(() => {});
+}
 
 if (desktop && desktop.onCommand) {                   // the application menu's items
   desktop.onCommand((name, value) => {

@@ -67,3 +67,47 @@ def test_fork_windows_packaging_and_release_helper():
     )
     res = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=15)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_desktop_window_maximize_menu_and_custom_about():
+    main = (ROOT / "desktop/main.js").read_text(encoding="utf-8")
+    preload = (ROOT / "desktop/preload.js").read_text(encoding="utf-8")
+    app_js = (ROOT / "src/freehand/web/app.js").read_text(encoding="utf-8")
+    assert "maximized: win.isMaximized()" in main
+    assert "if (savedState.maximized) win.maximize();" in main
+    assert "Service Health & Recovery" not in main
+    assert "About Freehand && Local Service" in main
+    assert 'ipcMain.handle("app-version"' in main
+    assert "win.setProgressBar(" in main
+    assert 'webContents.send("update-progress"' in main
+    assert "appVersion:" in preload and "onUpdateProgress:" in preload
+    assert "formatVersionLabel(" in app_js and "showUpdateProgress(" in app_js
+
+
+def test_anthropic_cache_points_always_cache_current_turn_tail_within_limit():
+    from freehand.runtime import providers
+
+    # Turn 1: single user message gets an explicit breakpoint immediately
+    turn1 = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    assert providers.Anthropic.cache_points([], turn1) == [0]
+
+    # Turn 2+: trailing mid-conversation system harness note is skipped back to current tool_result
+    turn2 = [
+        {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "t", "signature": "s"}, {"type": "tool_use", "id": "1", "name": "bash", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": "big output"}]},
+        {"role": "system", "content": "[harness] turn 1"},
+    ]
+    assert providers.Anthropic.cache_points([1], turn2) == [0, 2]
+
+    # Multi-turn: keeps current turn tail + up to 2 prior ends (max 3 explicit + 1 top-level = 4)
+    turn5 = list(turn2)
+    for idx in range(2, 5):
+        turn5.extend([
+            {"role": "assistant", "content": [{"type": "tool_use", "id": str(idx), "name": "bash", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": str(idx), "content": f"out {idx}"}]},
+            {"role": "system", "content": f"[harness] turn {idx}"},
+        ])
+    pts = providers.Anthropic.cache_points([1, 4, 7, 10], turn5)
+    assert pts == [5, 8, 11]
+    assert len(pts) == providers.CACHE_BREAKPOINTS - 1
