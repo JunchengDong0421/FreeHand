@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const { EventEmitter } = require("node:events");
 const { createUpdates, publishedReleases, latestRelease, installerURL, prepareMacInstall }
   = require("../desktop/updates");
-const base = "https://github.com/microsoft/FreeHand/releases";
+const base = "https://github.com/JunchengDong0421/FreeHand/releases";
 function release(version = "0.2.0", changes = {}) {
   const names = [`Freehand-${version}-arm64.dmg`, `Freehand-${version}.dmg`, `Freehand-${version}.AppImage`,
     `freehand-desktop_${version}_amd64.deb`, `freehand-desktop-${version}.x86_64.rpm`,
@@ -22,7 +22,7 @@ function fixture(options = {}) {
     calls.push(["check"]);
     return { updateInfo: { version: "0.2.0", freehandMacSigned: true,
       files: ["Freehand-0.2.0-arm64-mac.zip", "Freehand-0.2.0-mac.zip", "Freehand-0.2.0.AppImage",
-        "freehand-desktop_0.2.0_amd64.deb"].map((url) => ({ url, sha512: "fixture-hash" })) } };
+        "freehand-desktop_0.2.0_amd64.deb", "Freehand-Setup-0.2.0.exe"].map((url) => ({ url, sha512: "fixture-hash" })) } };
   };
   engine.downloadUpdate = async () => { calls.push(["download"]); };
   engine.quitAndInstall = (...args) => { calls.push(["quit", ...args]); };
@@ -53,7 +53,7 @@ test("preview discovers numeric GitHub prereleases; stable excludes previews and
 
 test("release requests are bounded and unauthenticated, with stable-only 404 handling", async () => {
   const request = async (url, options) => {
-    assert.equal(url, "https://api.github.com/repos/microsoft/FreeHand/releases?per_page=100");
+    assert.equal(url, "https://api.github.com/repos/JunchengDong0421/FreeHand/releases?per_page=100");
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(options.headers.Authorization, undefined);
     return { ok: true, json: async () => [release()] };
@@ -256,14 +256,23 @@ test("an incomplete feed never silently falls back from Apple Silicon to Intel",
 });
 
 
-test("Windows offers only a matching official x64 installer and never installs in place", async () => {
+test("Windows x64 uses native in-place NSIS updates and falls back to manual download on failure", async () => {
   const f = fixture({ platform: "win32", arch: "x64" });
-  f.answers.push(0);
-  await f.check();
-  assert.equal(f.calls.find(([name]) => name === "open")[1], `${base}/download/v0.2.0/Freehand-Setup-0.2.0.exe`);
-  assert.equal(f.count("updater"), 0);
-  assert.equal(f.count("/api/shutdown"), 0);
+  f.answers.push(0, 0);
+  assert.match((await f.check()).message, /Restarting/);
+  assert.equal(f.count("updater"), 1);
+  assert.equal(f.count("download"), 1);
+  assert.equal(f.count("/api/shutdown"), 1);
+  assert.equal(f.count("quit"), 1);
+  assert.equal(f.calls.find(([name]) => name === "feed")[1].url, `${base}/download/v0.2.0/`);
   assert.equal(installerURL(release(), "win32", "arm64"), null);
+
+  const fallback = fixture({ platform: "win32", arch: "x64" });
+  fallback.engine.checkForUpdates = async () => { throw new Error("missing latest.yml"); };
+  fallback.answers.push(0);
+  await fallback.check();
+  assert.equal(fallback.calls.find(([name]) => name === "open")[1], `${base}/download/v0.2.0/Freehand-Setup-0.2.0.exe`);
+  assert.equal(fallback.count("quit"), 0);
 });
 
 test("Windows checks without offering another platform or a non-official URL", async () => {

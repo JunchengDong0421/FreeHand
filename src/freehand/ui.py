@@ -3181,6 +3181,7 @@ def urlparse_host(api_base: Any) -> str:
 # A gateway's model list takes seconds to fetch, and a picker that waits for it feels broken: what was fetched is
 # kept for the process (per service, not per key value) and shown at once, and fetched again behind it when old.
 MODELS_FRESH_S = 600
+GATEWAY_MODELS_FRESH_S = 30
 WARM = True                                          # off in tests: a fetch nobody asked for would reach fake servers
 _models_seen: dict[tuple[str, ...], tuple[float, list[str]]] = {}
 _models_warming: set[tuple[str, ...]] = set()
@@ -3231,11 +3232,22 @@ def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
             "efforts": {name: session.model_efforts(cfg, name) for name in models if isinstance(name, str)}}
 
 
+def _models_fresh_s(cfg: dict[str, Any]) -> float:
+    return GATEWAY_MODELS_FRESH_S if cfg.get("gateway") else MODELS_FRESH_S
+
+
 def models_now(cfg: dict[str, Any]) -> list[str]:
-    """The list at once when it was fetched before (fetched again in the background when old), else fetched now."""
+    """The list at once when it was fetched before (fetched again in the background when old), else fetched now.
+    For gateway connections, an expired cache refreshes synchronously (falling back to the cached list on error) so
+    server-side model list updates appear on the next picker open."""
     hit = _models_seen.get(models_key(cfg))
     if hit is None:
         return list_models(cfg)
+    if cfg.get("gateway") and time.time() - hit[0] >= _models_fresh_s(cfg):
+        try:
+            return list_models(cfg)
+        except Exception:  # noqa: BLE001  (offline or transient error: return last known gateway list)
+            return list(hit[1])
     warm_models(cfg)
     return list(hit[1])
 
@@ -3266,7 +3278,7 @@ def warm_models(cfg: dict[str, Any]) -> None:
     key = models_key(cfg)
     with _models_lock:
         hit = _models_seen.get(key)
-        if not WARM or key in _models_warming or (hit and time.time() - hit[0] < MODELS_FRESH_S):
+        if not WARM or key in _models_warming or (hit and time.time() - hit[0] < _models_fresh_s(cfg)):
             return
         _models_warming.add(key)
 

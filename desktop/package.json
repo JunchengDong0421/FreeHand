@@ -3,7 +3,7 @@
   "productName": "Freehand",
   "version": "0.1.6",
   "description": "A local-first AI workbench with a bundled Freehand CLI.",
-  "homepage": "https://github.com/microsoft/FreeHand",
+  "homepage": "https://github.com/JunchengDong0421/FreeHand",
   "license": "MIT",
   "private": true,
   "main": "main.js",
@@ -58,7 +58,6 @@
       ]
     },
     "win": {
-      "publish": null,
       "icon": "build/icon.png",
       "target": [
         {
@@ -70,7 +69,7 @@
       ]
     },
     "nsis": {
-      "artifactName": "Freehand-Beta-Setup-${version}.${ext}",
+      "artifactName": "Freehand-Setup-${version}.${ext}",
       "perMachine": true
     },
     "extraResources": [
@@ -82,12 +81,13 @@
         ]
       }
     ],
+    "detectUpdateChannel": false,
     "publish": [
       {
         "provider": "github",
-        "owner": "microsoft",
+        "owner": "JunchengDong0421",
         "repo": "FreeHand",
-        "releaseType": "draft",
+        "releaseType": "prerelease",
         "channel": "latest"
       }
     ]

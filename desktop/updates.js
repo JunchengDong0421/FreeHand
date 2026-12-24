@@ -1,7 +1,8 @@
 // Release discovery is separate from installation: preview releases need not have a prerelease SemVer suffix.
 const semver = require("semver");
-const RELEASES = "https://github.com/microsoft/FreeHand/releases";
-const API = "https://api.github.com/repos/microsoft/FreeHand/releases";
+const REPO = "JunchengDong0421/FreeHand";
+const RELEASES = `https://github.com/${REPO}/releases`;
+const API = `https://api.github.com/repos/${REPO}/releases`;
 
 async function publishedReleases(channel, request = fetch) {
   if (!["preview", "stable"].includes(channel)) throw new Error("Invalid update channel");
@@ -134,11 +135,8 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
     if (ready) return install();
     const release = latestRelease(await releases(channel), currentVersion, channel);
     if (!release) return { message: `You're up to date on the ${channel} channel.` };
-    if (platform === "win32") {
-      if (!installerURL(release, platform, arch, packageType)) {
-        return { message: "No matching Windows installer is available. Update local builds from source." };
-      }
-      return manual(release, "Windows updates require manual installation.");
+    if (platform === "win32" && !installerURL(release, platform, arch, packageType)) {
+      return { message: "No matching Windows installer is available. Update local builds from source." };
     }
     if ((platform === "darwin" && !macSigned) || (platform === "linux" && !["AppImage", "deb"].includes(packageType))
       || !installerNames(release.tag_name.slice(1), platform, arch, packageType).length) {
