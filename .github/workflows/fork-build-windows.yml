@@ -1,0 +1,138 @@
+name: Fork Build Windows Client
+
+on:
+  push:
+    branches: [custom]
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish Windows installer + latest.yml to GitHub Release
+        type: boolean
+        default: true
+      release_version:
+        description: Optional SemVer override (blank = auto <base>-custom.<run_number>)
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-build-windows
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Desktop Installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout custom branch
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Python and Desktop dependencies
+        run: |
+          uv sync --locked --extra dev
+          npm ci --prefix desktop
+
+      - name: Run fork syntax and unit checks
+        run: |
+          node --check desktop/updates.js
+          node --check desktop/scripts/fork-release-windows.js
+          npm --prefix desktop run test:updates
+          uv run --no-sync pytest -q tests/test_fork_custom.py tests/test_tui_fixes.py -k "model_list or fork or gateway"
+
+      - name: Resolve release version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OVERRIDE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          VER=$(node desktop/scripts/fork-release-windows.js resolve-version "${GITHUB_RUN_NUMBER}" "${OVERRIDE_VERSION}")
+          echo "RELEASE_VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v${VER}" >> "$GITHUB_ENV"
+          echo "Resolved release version: ${VER}"
+
+      - name: Bundle self-contained Windows CLI (PyInstaller)
+        working-directory: desktop
+        run: npm run bundle:cli
+
+      - name: Build Windows x64 per-machine NSIS installer
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.RELEASE_VERSION;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+          npx electron-builder --win nsis --x64 --publish never \
+            --config.extraMetadata.freehandUpdateChannel=preview \
+            --config.extraMetadata.freehandMacSigned=false
+
+      - name: Verify installer, blockmap, latest.yml and checksums
+        run: |
+          set -euo pipefail
+          node desktop/scripts/fork-release-windows.js verify desktop/dist "${RELEASE_VERSION}"
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Freehand-windows-x64-${{ env.RELEASE_VERSION }}
+          path: |
+            desktop/dist/Freehand-Setup-${{ env.RELEASE_VERSION }}.exe
+            desktop/dist/Freehand-Setup-${{ env.RELEASE_VERSION }}.exe.blockmap
+            desktop/dist/latest.yml
+            desktop/dist/SHA256SUMS-windows.txt
+
+      - name: Publish Windows GitHub Release
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          CHANGES=$(git log -n 10 --pretty=format:"- %s (%h)" HEAD)
+          NOTES=$(cat <<EOF
+          Windows x64 custom desktop build from \`${GITHUB_REPOSITORY}\` (\`${SHORT_SHA}\`).
+
+          ### Included Customizations
+          - Per-machine NSIS global installer (\`perMachine: true\`)
+          - Fork update feed (\`${GITHUB_REPOSITORY}\`) with Windows in-place update & SHA-512 verification
+          - Gateway live \`/v1/models\` filtering and 30-second refresh cache
+
+          ### Recent Commits
+          ${CHANGES}
+          EOF
+          )
+          gh release create "${RELEASE_TAG}" \
+            "desktop/dist/Freehand-Setup-${RELEASE_VERSION}.exe" \
+            "desktop/dist/Freehand-Setup-${RELEASE_VERSION}.exe.blockmap" \
+            "desktop/dist/latest.yml" \
+            "desktop/dist/SHA256SUMS-windows.txt" \
+            --prerelease \
+            --target "${GITHUB_SHA}" \
+            --title "Freehand ${RELEASE_VERSION} (Windows x64)" \
+            --notes "${NOTES}"

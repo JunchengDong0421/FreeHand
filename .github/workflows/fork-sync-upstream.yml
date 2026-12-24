@@ -1,0 +1,105 @@
+name: Fork Sync Upstream
+
+on:
+  schedule:
+    # Daily at 04:00 Beijing Time (20:00 UTC)
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      trigger_build:
+        description: Automatically trigger Windows cloud build after merging upstream updates
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: fork-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync microsoft/FreeHand into main & custom
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: custom
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Fetch upstream and sync main + custom
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          TRIGGER_BUILD: ${{ github.event_name == 'schedule' || inputs.trigger_build }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/microsoft/FreeHand.git
+          git fetch --prune upstream main
+          git fetch --prune origin main custom
+
+          UPSTREAM_SHA=$(git rev-parse upstream/main)
+          UPSTREAM_SHORT=$(git rev-parse --short upstream/main)
+          MAIN_SHA=$(git rev-parse origin/main)
+
+          if [ "$MAIN_SHA" != "$UPSTREAM_SHA" ]; then
+            echo "Fast-forwarding origin/main to upstream/main ($UPSTREAM_SHORT)..."
+            git push origin "upstream/main:refs/heads/main"
+          else
+            echo "origin/main is already up to date with upstream/main ($UPSTREAM_SHORT)."
+          fi
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" origin/custom; then
+            echo "origin/custom already contains upstream/main ($UPSTREAM_SHORT)."
+            echo "status=up_to_date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git checkout -B custom origin/custom
+          MSG="chore(sync): merge upstream microsoft/FreeHand@${UPSTREAM_SHORT}"
+          if [ "$TRIGGER_BUILD" != "true" ]; then
+            MSG="${MSG} [skip ci]"
+          fi
+
+          if git merge --no-edit -m "$MSG" "$UPSTREAM_SHA"; then
+            git push origin custom
+            echo "Merged upstream/main ($UPSTREAM_SHORT) into custom and pushed."
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+            echo "upstream_sha=${UPSTREAM_SHORT}" >> "$GITHUB_OUTPUT"
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git merge --abort || true
+            echo "Merge conflict detected while syncing upstream/main ($UPSTREAM_SHORT):"
+            echo "$CONFLICTS"
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+
+            TITLE="Upstream sync conflict at microsoft/FreeHand@${UPSTREAM_SHORT}"
+            BODY=$(cat <<EOF
+          Automatic merge from \`microsoft/FreeHand@main\` (\`${UPSTREAM_SHORT}\`) into \`custom\` hit merge conflicts.
+
+          ### Conflicting files
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          ### How to resolve locally
+          \`\`\`powershell
+          git fetch upstream main
+          git checkout custom
+          git merge upstream/main
+          # resolve conflicts, verify tests, then push custom
+          git push origin custom
+          \`\`\`
+          EOF
+            )
+            gh issue create --title "$TITLE" --body "$BODY" || true
+            exit 1
+          fi
