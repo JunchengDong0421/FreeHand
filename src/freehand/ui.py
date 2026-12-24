@@ -1710,7 +1710,7 @@ class Interactive:
             sys.stdout.flush()
         self.banner()
         self.refresh_models_later()
-        if connections.saved_models(self.agent.cfg) is None:
+        if connections.saved_models(self.agent.cfg) is None or self.agent.cfg.get("gateway"):
             warm_models(self.agent.cfg)              # /model and Alt-P then open at once
         self.prompt = self.make_prompt()
         self.pt_input, self.pt_output = self.prompt.app.input, self.prompt.app.output
@@ -3147,7 +3147,7 @@ class Interactive:
         what is typed meanwhile does not end up in the picker's filter); it is fetched once per API."""
         saved = connections.saved_models(self.agent.cfg)
         if saved is not None:
-            return list(saved)
+            return _filter_saved_by_gateway_live(self.agent.cfg, saved)
         key = (self.agent.cfg.get("provider"), self.agent.cfg.get("api_base"))
         if self.model_cache.get(key):
             return self.model_cache[key]
@@ -3240,10 +3240,25 @@ def models_now(cfg: dict[str, Any]) -> list[str]:
     return list(hit[1])
 
 
+def _filter_saved_by_gateway_live(cfg: dict[str, Any], saved: list[str]) -> list[str]:
+    """Intersect a gateway connection's curated model list with live GET /v1/models availability."""
+    if not cfg.get("gateway"):
+        return list(saved)
+    try:
+        live = set(models_now(cfg))
+    except Exception:  # noqa: BLE001  (offline or transient error: keep curated list)
+        return list(saved)
+    if not live:
+        return list(saved)
+    filtered = [m for m in saved if m in live]
+    return filtered if filtered else list(saved)
+
+
 def offered_models(cfg: dict[str, Any]) -> list[str]:
-    """The models a picker offers: the connection's saved list when it has one, else discovery now."""
+    """The models a picker offers: the connection's saved list (filtered by live gateway availability when
+    connected to a gateway), else discovery now."""
     saved = connections.saved_models(cfg)
-    return list(saved) if saved is not None else models_now(cfg)
+    return _filter_saved_by_gateway_live(cfg, saved) if saved is not None else models_now(cfg)
 
 
 def warm_models(cfg: dict[str, Any]) -> None:

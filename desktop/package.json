@@ -71,7 +71,7 @@
     },
     "nsis": {
       "artifactName": "Freehand-Beta-Setup-${version}.${ext}",
-      "perMachine": false
+      "perMachine": true
     },
     "extraResources": [
       {
