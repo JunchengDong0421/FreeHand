@@ -100,6 +100,18 @@ jobs:
           \`\`\`
           EOF
             )
-            gh issue create --title "$TITLE" --body "$BODY" || true
+            # Always target the fork repository explicitly; otherwise gh resolves the `upstream` remote
+            # and opens issues on microsoft/FreeHand when UPSTREAM_SYNC_TOKEN is a personal access token.
+            EXISTING_ISSUE=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
+              --search "Upstream sync conflict in:title" --json number --jq '.[0].number // empty' 2>/dev/null || true)
+            if [ -n "$EXISTING_ISSUE" ]; then
+              if ! gh issue comment "$EXISTING_ISSUE" --repo "${GITHUB_REPOSITORY}" --body "$BODY"; then
+                echo "::warning::Failed to comment on existing conflict issue #${EXISTING_ISSUE} in ${GITHUB_REPOSITORY}."
+              fi
+            else
+              if ! gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY"; then
+                echo "::warning::Failed to create sync conflict issue in ${GITHUB_REPOSITORY} (check that Issues are enabled on this fork)."
+              fi
+            fi
             exit 1
           fi

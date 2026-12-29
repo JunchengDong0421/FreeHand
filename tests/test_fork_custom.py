@@ -111,3 +111,11 @@ def test_anthropic_cache_points_always_cache_current_turn_tail_within_limit():
     pts = providers.Anthropic.cache_points([1, 4, 7, 10], turn5)
     assert pts == [5, 8, 11]
     assert len(pts) == providers.CACHE_BREAKPOINTS - 1
+
+
+def test_fork_sync_workflow_targets_fork_repo_never_upstream():
+    wf = (ROOT / ".github/workflows/fork-sync-upstream.yml").read_text(encoding="utf-8")
+    assert 'gh issue create --repo "${GITHUB_REPOSITORY}"' in wf
+    assert 'gh issue list --repo "${GITHUB_REPOSITORY}"' in wf
+    assert 'gh issue comment "$EXISTING_ISSUE" --repo "${GITHUB_REPOSITORY}"' in wf
+    assert "gh issue create --title" not in wf
