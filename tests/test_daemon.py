@@ -185,3 +185,29 @@ def test_persistent_startup_denial_is_reported_not_treated_as_missing(tmp_path, 
         daemon.ensure(tmp_path)
     assert read.call_count == (3 if windows else 2)
     launch.assert_called_once()
+
+
+def test_shutdown_keeps_server_when_a_terminal_starts_after_ping(tmp_path, monkeypatch):
+    import threading
+    from freehand import server
+
+    httpd, hub = server.make_server(tmp_path, 0)
+    shutdown_called = threading.Event()
+    hub.on_shutdown = shutdown_called.set
+    fake_term = Mock()
+    fake_term.process.poll.return_value = None
+    hub.workbench.terminals["t1"] = fake_term
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        state = {"url": server.address(httpd, hub), "token": hub.token, "build": "old"}
+        monkeypatch.setattr(daemon, "read_state", lambda: state)
+        monkeypatch.setattr(daemon, "build_id", lambda: "new")
+        monkeypatch.setattr(daemon, "ping", Mock(side_effect=[{"build": "old", "busy": False, "version": "0.1"}, None]))
+        monkeypatch.setattr(daemon.osutil, "popen_detached",
+                            lambda *a, **k: pytest.fail("must not replace server while a terminal is running"))
+        result = daemon.ensure(tmp_path)
+        assert not shutdown_called.is_set()
+        assert result == {"url": state["url"], "version": "0.1", "reused": True, "stale": True}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

@@ -90,7 +90,7 @@ const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
 const view = {
   cwd: undefined, overview: null, session: null, state: null, stream: null, text: null, tool: null,
   group: null, working: null, pendingRender: false, paced: new Set(), waiting: [], images: [], turnStart: 0,
-  label: "", workDescription: "", filter: "",
+  phase: "Thinking", filter: "",
   editing: null, popupItems: [], popupAt: 0, popupPick: null, drawer: null,
   userMessages: new Set(), sending: false, diag: [], sent: [], files: [], commands: [], sidebar: null,
   asks: new Map(),                 // what each request that did not wait asked, by its id: see lateReply
@@ -387,8 +387,14 @@ async function copy(text, said = "copied", button = null) {
       clearTimeout(button._copyTimer);
       button.replaceChildren(icon("check"));
       button.classList.add("copied");
-      button.title = "Copied";
-      button.setAttribute("aria-label", "Copied");
+      if (button.matches(".web-copy")) {
+        button.removeAttribute("title");
+        button.setAttribute("aria-label", said);
+        showLinkConfirmation(button, said);
+      } else {
+        button.title = "Copied";
+        button.setAttribute("aria-label", "Copied");
+      }
       button._copyTimer = setTimeout(() => {
         const [html, title, label] = button._copyOriginal;
         button.innerHTML = html;
@@ -962,18 +968,16 @@ function waitingForAnswer() {
   return Boolean(view.state?.questions?.some((q) => q.wait));
 }
 
-function liveDescription() {
-  if (waitingForAnswer()) return "Waiting for your answer";
-  return toolDescription(view.tool?.args) || view.workDescription;
-}
-
-// What the model says it is doing is shown as written; the app's own words follow the interface language.
+// Tool descriptions are the model's words, not interface labels. Only a running step owns the line.
 function liveIsModelText() {
-  return Boolean(liveDescription() && !view.state?.stopping && !waitingForAnswer());
+  return Boolean(!view.state?.stopping && !waitingForAnswer() && toolDescription(view.tool?.args));
 }
 
 function liveLabel() {
-  return view.state?.stopping ? "Stopping…" : liveDescription() || "Working";
+  if (view.state?.stopping) return "Stopping…";
+  if (waitingForAnswer()) return "Waiting for your answer";
+  if (view.tool) return toolDescription(view.tool.args) || "Working";
+  return view.phase;
 }
 
 function addTool(name, args) {
@@ -1160,7 +1164,7 @@ function foldRun(nodes, took, live = false) {
   const lastOf = (selector) => all.reduce((at, node, i) => (node.matches(selector) ? i : at), -1);
   const work = lastOf(WORK);
   const answer = lastOf(".say:not(.think)");
-  const inside = live ? all.filter((n) => n.matches(WORK))
+  const inside = live ? all.filter((n) => n.matches(WORK) || n.parentNode === box?.lastChild)
     : work < 0 ? [] : all.slice(0, answer > work ? answer : work + 1)
       .filter((n) => !n.matches(".note:not(.viewed):not(.logline)"));
   if (!live && !inside.length) { box?.remove(); return; }   // a reply and nothing else
@@ -1170,7 +1174,7 @@ function foldRun(nodes, took, live = false) {
   }
   // While the model works, its line stays at the foot of the turn, and what the model says goes in above it as it
   // comes (add). The line used to move below each thing said once a command followed it: a sentence came in under
-  // "Working" and a moment later jumped above it. Once the turn is over the line heads it, over its answer.
+  // the live status and a moment later jumped above it. Once the turn is over the line heads it, over its answer.
   const first = nodes.find((n) => n !== box);
   if (live) { if (!box.isConnected || box.nextElementSibling) log.append(box); }
   else if (first && first !== box) first.before(box);
@@ -1209,6 +1213,25 @@ function foldLive() {
   const stick = nearBottom();
   foldRun(nodes, 0, true);
   if (stick) toBottom();
+}
+
+// A manual retry continues the same turn without another user message. Restore the folds that turn_end
+// closed, keeping the stretches before a follow-up or an answer to a question in the past.
+function resumeTurn() {
+  const root = view.replayRoot || log;
+  root.querySelector(".receipt .again")?.closest(".receipt").remove();
+  let latest = true;
+  for (let n = root.lastElementChild; n; n = n.previousElementSibling) {
+    if (n.matches(".turn")) n.classList.add(latest ? "live" : "part");
+    if (!n.matches(".you")) continue;
+    if (!n.matches(".queued") && !n.dataset.asked) break;
+    latest = false;
+  }
+  view.phase = "Retrying…";
+  if (view.replaying) return;
+  if (view.state && !view.state.busy) setState({ ...view.state, busy: true, stopping: false });
+  foldLive();
+  announce(freehandI18n.translate("Retrying…"));
 }
 
 // A message sent while the model worked comes in: the stretch before it is over, though the turn is not (part). It
@@ -1394,7 +1417,8 @@ function setWorking(on) {
 function tick() {
   const titles = log.querySelectorAll(".turn.live > summary > .shimmer");
   const title = titles[titles.length - 1];
-  if (title && title.dataset.label !== liveLabel()) {
+  if (title && (title.dataset.label !== liveLabel() ||
+      title.classList.contains("model-status") !== liveIsModelText())) {
     title.dataset.label = liveLabel();
     title.classList.toggle("model-status", liveIsModelText());
     title.textContent = liveLabel();
@@ -1409,7 +1433,7 @@ function tick() {
   }
 }
 setInterval(tick, 1000);
-const working = (label) => { view.label = label; tick(); };
+const working = (phase) => { view.phase = phase; tick(); };
 
 const ENDINGS = {
   interrupted: "Stopped",
@@ -1869,6 +1893,37 @@ function showPictures(pictures, at) {
   }, "picture").finally(() => cleanup());
 }
 
+function showLinkConfirmation(button, text) {
+  const badge = el("span", "link-confirmation");
+  badge.dataset.label = text;
+  badge.setAttribute("aria-hidden", "true");
+  badge.append(icon("check"));
+  button.append(badge);
+  // Short links at the start of a line may not have enough room to expand to the left.
+  const viewport = button.closest(".table, #log, #drawer-body");
+  if (!viewport) return;
+  const bounds = viewport.getBoundingClientRect();
+  const left = badge.getBoundingClientRect().left;
+  if (left < bounds.left) badge.style.right = `${left - bounds.left}px`;
+}
+
+function bindMarkdown(node) {
+  // Keep the button outside the anchor so copying never follows the link, even for a linked image.
+  for (const link of node.querySelectorAll("a.web-link")) {
+    const wrap = el("span", "web-ref"), button = el("button", "web-copy");
+    button.type = "button";
+    button.title = "Copy link address";
+    button.setAttribute("aria-label", button.title);
+    button.append(icon("copy"));
+    button.addEventListener("click", () => {
+      copy(link.getAttribute("href"), freehandI18n.translate("Link copied"), button);
+    });
+    link.replaceWith(wrap);
+    wrap.append(link, button);
+  }
+  bindReplyImages(node);
+}
+
 function bindReplyImages(node) {
   for (const img of node.querySelectorAll("img.md-img")) {
     if (!view.session) { img.replaceWith(img.alt || img.dataset.path); continue; }
@@ -2016,7 +2071,10 @@ function showEvent(ev) {
     case "idle":
       setState(ev.state);
       if (!ev.state?.retry) clearRetry();
-      if (ev.state?.retry && atWork(ev.state)) retryState(ev.state.retry);
+      if (ev.state?.retry && atWork(ev.state)) {
+        retryState(ev.state.retry);
+        working("Retrying…");
+      }
       if (ev.state?.transport_notice && atWork(ev.state)) transportNotice(ev.state.transport_notice);
       if (ev.type === "idle") { pollOverview(true); refreshChanged(); }
       if (ev.problem) notice(ev.problem);           // a model chosen mid-turn that could not be set
@@ -2030,7 +2088,7 @@ function showEvent(ev) {
       if (!view.replaying) removeWaiting(ev);
       if (view.sentPics && !ev.queued && !ev.pics) { ev = { ...ev, pics: view.sentPics }; view.sentPics = null; }
       if (ev.queued) foldPart(); else foldTurn(before);
-      view.workDescription = "";
+      view.phase = "Thinking";
       if (!ev.queued && !view.replaying && view.state && !view.state.busy) {   // sent from another tab
         view.turnStart = Date.now();
         setState({ ...view.state, busy: true, stopping: false });
@@ -2098,10 +2156,7 @@ function showEvent(ev) {
       break;
     }
     case "turn_resume":
-      (view.replayRoot || log).querySelector(".receipt .again")?.closest(".receipt").remove();
-      if (!view.replaying && view.state && !view.state.busy) {
-        setState({ ...view.state, busy: true, stopping: false });
-      }
+      resumeTurn();
       break;
     case "model_call":
       view.replyTurn = ev.turn;
@@ -2110,7 +2165,8 @@ function showEvent(ev) {
       // the message is on disk by now (the request is being made), so the sidebar can list and order it
       if (view.relist) { view.relist = false; pollOverview(true); }
       closeBlocks();
-      working("thinking");
+      // Starting the request is not the same as hearing back from the model.
+      if (view.phase !== "Retrying…") working("Thinking");
       break;
     case "text":
       if (!view.text) {
@@ -2122,14 +2178,17 @@ function showEvent(ev) {
         if (!view.replaying && !ev.buffered) freshly(node);
       }
       feed(view.text, ev.delta, ev.buffered);
-      working("writing");
+      working("Writing");
       break;
     case "assistant":
+      view.phase = "Thinking";
       closeBlocks();
       endGroup();
       add(sayNode(ev.text, ev.cut ? "say cut" : "say", ev.turn));
       break;
     case "reasoning":
+      if (view.phase !== "Thinking") working("Thinking");
+      break;
     case "thought":
       // Work is described by tool titles; keep reasoning in session data, not in the conversation UI.
       break;
@@ -2145,9 +2204,7 @@ function showEvent(ev) {
       view.callNodes = new Set();
       closeBlocks();
       view.tool = addTool(ev.name, ev.args);
-      // Fast commands finish before the next status tick; keep their purpose through the following model call.
-      view.workDescription = toolDescription(ev.args) || view.workDescription;
-      working(toolDescription(ev.args) || "working");
+      working("Thinking");
       // The model edits its context with a command like any other, and the edit is only known once the command
       // has ended. A command that names the transcript is the best sign of one under way; if it was only a look,
       // the line goes away again.
@@ -2172,13 +2229,13 @@ function showEvent(ev) {
       else if (view.tool) endTool(view.tool, ev);
       view.tool = null;
       if (reply && atWork(view.state)) ensureLive();   // the turn goes on under the answer
-      working("thinking");
+      working("Thinking");
       if (!view.replaying) refreshChangedSoon();      // workspace overview follows files changed by commands
       break;
     }
     case "tool":
       closeBlocks();
-      view.workDescription = toolDescription(ev.args) || view.workDescription;
+      view.phase = "Thinking";
       {
         const tool = addTool(ev.name, ev.args);
         noteAsked(tool, ev);
@@ -2254,14 +2311,15 @@ function showEvent(ev) {
     case "retry":
       rollbackCall();
       retryState(ev);
-      working("thinking");
+      working("Retrying…");
       break;
     case "retry_end":
+      working("Thinking");
       break;
     case "transport_fallback":
       rollbackCall();
       transportNotice(ev);
-      working("thinking");
+      working("Thinking");
       break;
     case "turn_end": {
       if (ev.state && !view.replaying) setState(ev.state);
@@ -2288,7 +2346,7 @@ function showEvent(ev) {
       if (!view.replaying) syncOutbox();
       settle(foldTurn);
       if (ev.snapshot_warning) add(el("div", "note", ev.snapshot_warning));
-      view.workDescription = "";
+      view.phase = "Thinking";
       const text = good ? "" : ev.summary || ENDINGS[ev.status] || "The turn failed.";
       if (text) {
         const failed = ev.status !== "interrupted";
@@ -2310,9 +2368,17 @@ function showEvent(ev) {
         const back = !view.replaying && ev.give_back && ev.give_back.length;
         add(el("div", "note", "Not sent: " + ev.not_sent.join(" / ") + (back ? " · back in the input" : "")));
         if (back) {
-          restoreUserMessage(ev.give_back.join("\n\n"));
-          view.images.push(...(ev.returned_images || []));
-          drawThumbs();
+          if (ev.return_id) {
+            restoreFollowups([{
+              return_id: ev.return_id,
+              texts: ev.give_back,
+              images: ev.returned_images || [],
+            }]);
+          } else {
+            restoreUserMessage(ev.give_back.join("\n\n"));
+            view.images.push(...(ev.returned_images || []));
+            drawThumbs();
+          }
         }
       }
       if (!view.replaying) {
@@ -2376,7 +2442,8 @@ function withLinks(node, text) {
 function replay(history, busy, root) {
   if (root !== log) {
     Object.assign(view, { retry: null, callNodes: new Set(), text: null, tool: null, group: null, editing: null,
-      workDescription: "", paced: new Set(), userMessages: new Set(), sent: [], clock: 0, asks: new Map() });
+      phase: "Thinking", paced: new Set(), userMessages: new Set(), sent: [], clock: 0,
+      asks: new Map() });
   }
   view.replayRoot = root;
   view.replaying = true;
@@ -2484,7 +2551,7 @@ function appendHistory(history, busy) {
     endTool(view.tool, result);
     view.tool.box.open ||= open;
     view.tool = null;
-    view.workDescription = toolDescription(result.args) || view.workDescription;
+    view.phase = "Thinking";
     if (result.at) view.clock = result.at * 1000;
   }
   replay(history.slice(previous.length), busy, log);
@@ -2583,7 +2650,7 @@ function renderMarkdown(node, text) {
   if (changed) node.append(changed);
   if (foot) node.append(foot);
   if (focus?.isConnected) focus.focus({ preventScroll: true });
-  bindReplyImages(node);
+  bindMarkdown(node);
 }
 
 // Keep a character at the same screen height when wrapping changes, not merely the old scrollTop in pixels.
@@ -2825,7 +2892,7 @@ function drawFilePreview() {
       const body = el("div", md && !tab.source ? "say preview-markdown" : "preview-source");
       if (md && !tab.source) {
         body.innerHTML = markdown(tab.data.text);
-        bindReplyImages(body);
+        bindMarkdown(body);
       } else body.innerHTML = codeBlock(tab.data.text, tab.data.name.split(".").pop());
       panel.append(el("p", "lede", `Read only · ${fileSize(tab.data.size)}`), body);
     }
@@ -3117,7 +3184,6 @@ function questionPage(q, index, draft) {
   const body = el("fieldset", "question-body"), options = q.options || [];
   const custom = el("input", "custom-answer");
   body.append(el("legend", "sr raw", q.title));
-  if (options.length >= 4) body.classList.add(options.length === 4 ? "four" : "many");
   const radios = options.map((text, i) => {
     const label = el("label", "answer-choice raw"), radio = el("input", "sr");
     radio.type = "radio";
@@ -3171,22 +3237,26 @@ function questionForm() {
     button.onclick = () => move(step);
   }
   pager.append(position, prev, next);
-  header.append(kicker, pager, toggle);
   const note = el("span", "question-label"), skip = el("button", "quiet");
   const submit = el("button", "btn ink"), advance = el("span", "", "Next"), sendLabel = el("span");
   advance.append(icon("chev"));
   submit.append(advance, sendLabel);
   skip.type = "button";
   submit.type = "submit";
-  bar.append(note, skip, submit);
+  header.append(kicker, pager, note, toggle);
+  bar.append(skip, submit);
   form.append(header, title, bar);
   let pages, current, open = !matchMedia("(max-width: 600px)").matches;
+  function range(group) {
+    const start = pages.indexOf(group.pages[0]) + 1;
+    return `${start}–${start + group.pages.length - 1}`;
+  }
   function update() {
     const group = current.group, index = pages.indexOf(current), last = current === group.pages.at(-1);
     const many = group.pages.length > 1, separate = groups.size > 1;
     form.dataset.id = group.id;
     form.classList.toggle("collapsed", !open);
-    bar.hidden = pager.hidden = kicker.hidden = title.hidden = !open;
+    bar.hidden = note.hidden = kicker.hidden = title.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
     toggle.title = open ? "Hide question" : current.title;
     toggle.setAttribute("aria-label", open ? "Hide question" : "Show question");
@@ -3204,13 +3274,22 @@ function questionForm() {
     advance.hidden = last;
     sendLabel.hidden = !last;
     submit.disabled = group.sending || !(last ? group.pages.every((p) => p.read()) : current.read());
-    if (separate && many) {
-      const start = pages.indexOf(group.pages[0]) + 1;
-      const range = `${start}–${start + group.pages.length - 1}`;
-      note.textContent = group.wait ? `Waiting for answers ${range}` : `Questions ${range}`;
-    } else if (group.wait) note.textContent = "Waiting for your answer.";
-    else if (many || separate) note.textContent = "";
-    else note.textContent = view.state?.busy ? "Still working. Answer when you can." : "Answer to continue from here.";
+    // The person can be editing a different group from the one holding up the turn.
+    const waiting = pages.find((p) => p.group.wait)?.group;
+    if (group.wait) {
+      note.textContent = separate && many ? `Waiting for answers ${range(group)}` : "Waiting for your answer.";
+    } else {
+      const prefix = separate && many ? [`Questions ${range(group)}`, " · "] : [];
+      if (!waiting) {
+        const status = view.state?.busy ? "Still working. Answer when you can." : "Answer to continue from here.";
+        note.replaceChildren(...prefix, status);
+      } else if (waiting.pages.length > 1) {
+        note.replaceChildren(...prefix, `Waiting for answers ${range(waiting)}`);
+      } else {
+        const number = pages.indexOf(waiting.pages[0]) + 1;
+        note.replaceChildren(...prefix, "Waiting for your answer", ` (${number} / ${pages.length})`);
+      }
+    }
   }
   function move(step) {
     const target = pages[pages.indexOf(current) + step];
@@ -4641,8 +4720,8 @@ function clearSession(loading = false, going = null) {
   clearTimeout(view.retryTimer);
   clearTimeout(view.retrySettle);
   Object.assign(view, { retry: null, callNodes: new Set(), session: null, stream: null, replayed: null,
-    text: null, tool: null, group: null, waiting: [],
-                       userMessages: new Set(), sent: [], workDescription: "", asks: new Map() });
+    text: null, tool: null, group: null, waiting: [], userMessages: new Set(), sent: [], phase: "Thinking",
+    asks: new Map() });
   bringDraft();
   setWorking(false);
   closeDrawer();
@@ -4692,6 +4771,10 @@ function restoreFollowups(events, opened = false) {
 function drawOpening(data, opened = false) {
   setState(null);
   drawHistory(data.history, atWork(data.state), data.older, data.previews);
+  // The journal records a manual retry but not its first response event.
+  if (data.state?.busy && data.state.resuming != null) {
+    view.phase = data.state.resuming ? "Retrying…" : "Thinking";
+  }
   setState(data.state);
   if (data.returned?.length) restoreFollowups(data.returned, opened);
   view.replyTurn = data.said_turn;
@@ -4843,14 +4926,15 @@ function watchServer(id, stream) {
   setTimeout(check, 1000);
 }
 
-async function createSession() {
+async function createSession(picker) {
   const extra = window.freehandNewSession?.() || {};      // a worktree of its own, chosen under the message
+  const create = () => api("/api/sessions", { ...locationBody(), ...extra, picker });
   const made = (id) => {
     dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
     return id;
   };
   try {
-    return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
+    return made((await create()).id);
   } catch (err) {
     if (err.code !== "needs_trust") throw err;
     // the folder on a line of its own, where it can be read, and what trusting it does and does not mean
@@ -4865,20 +4949,20 @@ async function createSession() {
       { value: false, label: "No", detail: "Its AGENTS.md and project skills are left out" }]);
     if (trusted === null) return null;
     await api("/api/trust", { cwd: view.cwd, trusted });
-    return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
+    return made((await create()).id);
   }
 }
 
-async function ensureSession(onOpen) {
+async function ensureSession(onOpen, selection) {
   if (view.session) return true;
   const load = sessionLoad;
   // the project just chosen, not the one before it; if it does not open the message is given back, not sent there
   if (view.opening && !(await view.opening.then(() => true, () => false))) return false;
   if (load !== sessionLoad) return false;                 // navigation while waiting must not redirect this send
-  const id = await createSession();
+  const id = await createSession(selection?.picker);
   if (!id || load !== sessionLoad) return false;   // Navigation must not carry a different conversation's draft.
   if (!(await openSession(id, true, onOpen))) return false;
-  const chosen = view.next || {};                     // picked on the new-session page: now the session's
+  const chosen = selection?.next || view.next || {};
   view.next = null;
   keep("next", null);
   for (const key of ["model", "reasoning_effort"]) {
@@ -5466,6 +5550,11 @@ async function send(mode = "steer") {
       + "Wait for running tasks to finish, then restart the local service; reloading the window is not enough.");
     return;
   }
+  // Keep the displayed default and any explicit pick across image resizing, trust prompts and overview refreshes.
+  const selection = !view.session && view.overview?.connection ? {
+    picker: { connection: pickerConnection(), models_scope: modelsScope(), model: view.overview.model },
+    next: { ...view.next }
+  } : null;
   // A model switch or restored draft may have a tighter budget than the initial attachment.
   const budget = imageBudget(), draft = view.images;
   if (draft.some(image => image.size > budget)) {
@@ -5543,7 +5632,7 @@ async function send(mode = "steer") {
   drawThumbs();
   grow();
   try {
-    const made = await ensureSession((id) => { key = id; first.dataset.session = id; });
+    const made = await ensureSession((id) => { key = id; first.dataset.session = id; }, selection);
     if (!made) { giveBack(); return; }
     log.querySelector(".welcome")?.remove();
     view.sentPics = pics;
@@ -6805,11 +6894,14 @@ const tryAgain = guard(async (turn, button) => {
   if (atWork(view.state)) { toast("this waits until the model is done"); return; }
   const load = sessionLoad;
   button.disabled = true;
+  button.textContent = "Retrying…";
   try {
     await api(at("resume"), { turn });
     if (load === sessionLoad) input.focus();
-  } finally {
+  } catch (error) {
     button.disabled = false;
+    button.textContent = "Try again";
+    throw error;
   }
 }, true);
 
@@ -7916,7 +8008,7 @@ function findTextRanges(query, scope) {
       if (node.nodeType === Node.TEXT_NODE) {
         nodes.push(node);
         text += node.data;
-      } else if (node.matches?.(".web-icon, .foot, .acts, .tag, .changed, .code-bar, .code > [hidden]")) {
+      } else if (node.matches?.(".web-icon, .web-copy, .foot, .acts, .tag, .changed, .code-bar, .code > [hidden]")) {
         continue;  // Exclude decorations and controls, not the code or the link text.
       } else if (inline.has(node.tagName)) {
         visit(node);

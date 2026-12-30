@@ -302,3 +302,15 @@ def test_a_transient_image_service_failure_keeps_the_normal_stream_retry_budget(
     assert agent.call_model()["output"] == []
     assert len(sends) == 2 and waits == [.2]
     assert len([data for kind, data in events if kind == "retry"]) == 1
+
+
+def test_http_5xx_context_overflow_is_not_retried_even_with_retry_after(runner):
+    mod, agent, waits, events, sends, script = runner
+    agent.cfg.update(request_max_retries=0, stream_max_retries=2)
+    body = json.dumps({"error": {"message": "maximum context length exceeded"}})
+    script([mod._providers.HTTPStatusError(500, body, 10)] * 3)
+    with pytest.raises(mod.ModelError) as failed:
+        agent.call_model()
+    assert failed.value.status == 500
+    assert len(sends) == 1 and waits == []
+    assert not [data for kind, data in events if kind == "retry"]

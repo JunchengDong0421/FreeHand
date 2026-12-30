@@ -691,6 +691,36 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
         srv.close()
 
 
+@pytest.mark.parametrize("denied", [False, True])
+def test_chatgpt_reuses_pending_signin_but_not_a_finished_one(client, monkeypatch, denied):
+    finish = threading.Event()
+    started = []
+
+    def login(store, *, open_browser, notify):
+        started.append(len(started) + 1)
+        open_browser(f"https://example.test/sign-in/{started[-1]}")
+        assert finish.wait(10)
+        if denied:
+            raise server.auth.AuthError("declined")
+
+    monkeypatch.setattr(server.auth, "login", login)
+    try:
+        first = client.hub.sign_in()
+        assert client.hub.sign_in() == first
+        # Switching services changes the status shown by Settings, not the listener still waiting for ChatGPT.
+        client.hub.signin = {"service": "copilot", "done": False}
+        assert client.hub.sign_in() == first
+        assert client.hub.signin["url"] == first["url"]
+        assert started == [1]
+    finally:
+        finish.set()
+    field = "error" if denied else "done"
+    wait_until(lambda: client.hub.signin.get(field), what="first sign-in")
+    assert client.hub.sign_in()["url"] != first["url"]
+    wait_until(lambda: client.hub.signin.get(field), what="second sign-in")
+    assert started == [1, 2]
+
+
 def test_settings_are_changed_from_the_page_and_a_saved_key_is_never_sent_back(client):
     status, shown = client.request("/api/settings")
     assert status == 200
@@ -1790,6 +1820,11 @@ def test_queued_images_can_be_withdrawn_or_returned_on_stop(project, mode):
         assert end["not_sent"] == end["give_back"] == ["look"]
         assert end["returned_images"][0]["data"] == data
         assert not any(e["type"] == "returned" for e in seen)
+        assert end["return_id"]
+        assert project.request(at)[1]["returned"] == [
+            {"type": "returned", "texts": ["look"], "images": end["returned_images"],
+             "return_id": end["return_id"], "seq": end["seq"]}
+        ]
         assert not (project.hub.controller(sid).dir / "images").exists()
     finally:
         srv.close()

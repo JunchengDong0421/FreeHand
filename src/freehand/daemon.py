@@ -87,7 +87,7 @@ def ensure(cwd: Path) -> dict[str, Any]:
             return {"url": state["url"], "version": answer.get("version"), "reused": True, "stale": True}
         # Older servers can exit before the shutdown response finishes arriving.
         try:                                              # idle and out of date: replaced
-            _call(state, "/api/shutdown", {})
+            _call(state, "/api/shutdown", {"only_if_idle": True})
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise

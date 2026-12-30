@@ -1,8 +1,9 @@
 """Keep editor suggestions in sync with user settings, not the session-only runtime configuration."""
 import json
+import re
 from pathlib import Path
 
-from freehand import server, session
+from freehand import server, session, tui
 
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -33,3 +34,20 @@ def test_documented_sidebar_settings_match_the_editor_and_server():
     for item in limits.values():
         assert item["type"] == "integer"
         assert (item["minimum"], item["default"], item["maximum"]) == (1, 8, server.MAX_LISTED)
+
+
+def test_bash_timeout_schema_matches_runtime_bounds():
+    schema = json.loads((DOCS / "config.schema.json").read_text(encoding="utf-8"))
+    timeout = schema["properties"]["bash_timeout_s"]
+    assert timeout["minimum"] == 1
+    assert timeout["maximum"] == 86400
+
+
+def test_editor_schema_takes_the_answer_keys_the_terminal_takes():
+    schema = json.loads((DOCS / "config.schema.json").read_text(encoding="utf-8"))
+    answer = schema["properties"]["keys"]["properties"]["answer"]
+    assert tui.parse_key(answer["default"]) == tui.ANSWER_KEY
+    names = [f"f{n}" for n in range(0, 26)] + [f"{ctrl}{sep}{chr(letter)}" for ctrl in ("ctrl", "Control", "c")
+                                               for sep in "-+" for letter in range(ord("a"), ord("z") + 1)]
+    for name in names + ["F4", "Ctrl+Y", "enter", "a", "ctrl-shift-a", "f"]:
+        assert bool(re.search(answer["pattern"], name)) == (tui.parse_key(name) is not None), name

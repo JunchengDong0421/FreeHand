@@ -333,6 +333,30 @@ def test_context_settings_are_opt_in_and_save_current_or_new_defaults(client, ch
     assert not chrome_page.exceptions
 
 
+def test_unstage_a_rename_restores_both_paths_and_keeps_other_files_staged(client, chrome_page):
+    sid = create(client)
+    cwd = client.hub.cwd
+    git(cwd, "init", "-b", "main")
+    (cwd / "old.txt").write_text("original content\n")
+    git(cwd, "add", "old.txt")
+    git(cwd, "commit", "-m", "initial")
+    git(cwd, "mv", "old.txt", "new.txt")
+    (cwd / "other.txt").write_text("unrelated\n")
+    git(cwd, "add", "other.txt")
+
+    start(chrome_page, client, sid)
+    chrome_page.eval("freehandWorkbench.open('git')")
+    rename = '.git-files [data-path="new.txt"]'
+    chrome_page.wait_for(f"Boolean(document.querySelector('{rename} .st-R'))")
+    chrome_page.eval(f"document.querySelector('{rename} input').click()")
+    chrome_page.eval("[...document.querySelectorAll('.git-selection button')].find(b => b.textContent === 'Unstage')"
+                     ".click()")
+    chrome_page.wait_for(f"Boolean(document.querySelector('{rename} .st-U'))")
+    assert git(cwd, "diff", "--cached", "--name-status").splitlines() == ["A\tother.txt"]
+    assert (cwd / "new.txt").read_text() == "original content\n"
+    assert not (cwd / "old.txt").exists()
+
+
 def test_a_commit_message_being_written_survives_staging_and_goes_once_committed(client, chrome_page):
     sid = create(client)
     cwd = client.hub.cwd
@@ -471,18 +495,22 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
         page.wait_for("Boolean(document.querySelector('.act-card'))")
         # running: what it is doing now, and for how long
         assert page.eval("[...document.querySelectorAll('.act-card')].map(c => c.dataset.id)") == [run]
-        assert page.eval("document.querySelector('.act-now.cmd code').textContent") == "npm test -- --watch=false"
+        assert page.eval("document.querySelector('.act-now').textContent") == "Working"
+        assert not page.eval("document.querySelector('.act-now').title")
         assert page.eval("/^1:1\\d$/.test(document.querySelector('.act-clock').textContent)")
         assert page.eval("document.querySelector('.act-dot').classList.contains('working')")
         # stopping is a small square button named for a screen reader, there while the row is pointed at
         assert page.eval("document.querySelector('.act-stop').getAttribute('aria-label')") == "Stop"
         page.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
         page.wait_for("getComputedStyle(document.querySelector('.act-stop')).opacity === '0'")
-        # a described step says what the conversation says, and keeps saying it while the model thinks after it
+        # a described step says what the conversation says, until the command finishes
         c.emit({"type": "tool_start", "name": "bash", "args": {"command": "ls", "description": "List the brand icons"}})
+        page.wait_for("document.querySelector('.act-now').textContent === 'List the brand icons'")
         c.emit({"type": "tool_end", "name": "bash", "ok": True})
         c.emit({"type": "model_call"})
-        page.wait_for("document.querySelector('.act-now').textContent === 'List the brand icons'")
+        page.wait_for("document.querySelector('.act-now').textContent === 'Thinking'")
+        c.emit({"type": "text", "delta": "Done"})
+        page.wait_for("document.querySelector('.act-now').textContent === 'Writing'")
         assert not page.eval("document.querySelector('.act-now').classList.contains('cmd')")
         counts = "Object.fromEntries([...document.querySelectorAll('.act-tabs button')].map(b => " \
                  "[b.dataset.filter, b.querySelector('.count').textContent]))"
@@ -522,13 +550,12 @@ def test_a_turn_says_what_it_is_doing():
     assert doing({"type": "text", "delta": "."}, now) is now and now["kind"] == "writing"
     assert doing({"type": "tool_start", "name": "read_image", "args": {}}, now) == {"kind": "tool", "text": "read_image"}
     assert doing({"type": "turn_end", "status": "replied"}, now) is None
-    # a described step: its description is what Activity says, and it stays while the model thinks after it,
-    # as the conversation's own live line does
+    # A described step belongs only to the running command.
     step = {"type": "tool_start", "name": "bash", "args": {"command": "make", "description": "Build the site"}}
     now = doing(step, None)
     assert now == {"kind": "command", "text": "Build the site", "label": "Build the site"}
     now = doing({"type": "model_call"}, doing({"type": "tool_end"}, now))
-    assert now == {"kind": "thinking", "label": "Build the site"}
+    assert now == {"kind": "thinking"}
     assert doing({"type": "turn_end"}, now) is None
 
 
